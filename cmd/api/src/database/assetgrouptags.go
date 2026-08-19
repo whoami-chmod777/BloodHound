@@ -268,10 +268,6 @@ func (s *BloodhoundDB) CreateOpenGraphAssetGroupTagSelector(ctx context.Context,
 			RuleKey:         null.StringFrom(strings.TrimSpace(input.RuleKey.String)),
 			ExtensionId:     null.Int32From(extensionId),
 		}
-		auditEntry = model.AuditEntry{
-			Action: model.AuditLogActionCreateAssetGroupTagSelector,
-			Model:  &selector,
-		}
 	)
 
 	if err := validateOpenGraphAssetGroupTagSelectorInput(input); err != nil {
@@ -284,6 +280,11 @@ func (s *BloodhoundDB) CreateOpenGraphAssetGroupTagSelector(ctx context.Context,
 	}
 	selector.DisabledAt = disabledAt
 	selector.DisabledBy = disabledBy
+
+	auditEntry := model.AuditEntry{
+		Action: model.AuditLogActionCreateAssetGroupTagSelector,
+		Model:  &selector,
+	}
 
 	if err := s.AuditableTransaction(ctx, auditEntry, func(tx *gorm.DB) error {
 		bhdb := NewBloodhoundDB(tx, s.pool, s.idResolver, s.config)
@@ -320,60 +321,66 @@ func (s *BloodhoundDB) CreateOpenGraphAssetGroupTagSelector(ctx context.Context,
 	return selector, nil
 }
 
-func (s *BloodhoundDB) UpdateOpenGraphAssetGroupTagSelector(ctx context.Context, extensionId int32, selector model.AssetGroupTagSelector, input model.AssetGroupTagSelector) (model.AssetGroupTagSelector, error) {
+func (s *BloodhoundDB) UpdateOpenGraphAssetGroupTagSelector(ctx context.Context, input model.AssetGroupTagSelector) (model.AssetGroupTagSelector, error) {
 	var (
 		disabledAt = null.Time{}
 		disabledBy = null.String{}
-		auditEntry = model.AuditEntry{
-			Action: model.AuditLogActionUpdateAssetGroupTagSelector,
-			Model:  &selector,
+		ruleKey    = null.StringFrom(strings.TrimSpace(input.RuleKey.String))
+		selector   = model.AssetGroupTagSelector{
+			Name:         input.Name,
+			Description:  input.Description,
+			AutoCertify:  input.AutoCertify,
+			IsDefault:    input.IsDefault,
+			AllowDisable: input.AllowDisable,
+			RuleKey:      ruleKey,
+			DisabledAt:   disabledAt,
+			DisabledBy:   disabledBy,
+			UpdatedBy:    model.AssetGroupActorOpenGraphExtensionManagement,
+			Seeds:        input.Seeds,
 		}
 	)
 
 	if err := validateOpenGraphAssetGroupTagSelectorInput(input); err != nil {
 		return model.AssetGroupTagSelector{}, err
-	} else if selector.AssetGroupTagId != model.AssetGroupTierZeroPosition {
-		return model.AssetGroupTagSelector{}, fmt.Errorf("extension-owned selectors must remain in tier zero")
 	}
 
 	if input.DisabledAt.Valid {
 		disabledAt = null.TimeFrom(time.Now())
 		disabledBy = null.StringFrom(model.AssetGroupActorOpenGraphExtensionManagement)
 	}
-
-	selector.Name = input.Name
-	selector.Description = input.Description
-	selector.AutoCertify = input.AutoCertify
-	selector.IsDefault = input.IsDefault
-	selector.AllowDisable = input.AllowDisable
-	selector.RuleKey = null.StringFrom(strings.TrimSpace(input.RuleKey.String))
 	selector.DisabledAt = disabledAt
 	selector.DisabledBy = disabledBy
-	selector.UpdatedBy = model.AssetGroupActorOpenGraphExtensionManagement
-	selector.Seeds = input.Seeds
+
+	auditEntry := model.AuditEntry{
+		Action: model.AuditLogActionUpdateAssetGroupTagSelector,
+		Model:  &selector,
+	}
 
 	if err := s.AuditableTransaction(ctx, auditEntry, func(tx *gorm.DB) error {
 		bhdb := NewBloodhoundDB(tx, s.pool, s.idResolver, s.config)
-		if result := tx.Exec(fmt.Sprintf(`
+		if result := tx.Raw(fmt.Sprintf(`
 			UPDATE %s
 			SET updated_at = NOW(), updated_by = ?, name = ?, description = ?, disabled_at = ?, disabled_by = ?,
-				auto_certify = ?, is_default = ?, allow_disable = ?, rule_key = ?
-			WHERE id = ? AND extension_id = ?`,
+				auto_certify = ?, is_default = ?, allow_disable = ?
+			WHERE rule_key = ?
+			RETURNING id, asset_group_tag_id, created_at, created_by, updated_at, updated_by,
+				disabled_at, disabled_by, name, description, is_default, allow_disable,
+				auto_certify, rule_key, extension_id`,
 			selector.TableName()),
 			selector.UpdatedBy, selector.Name, selector.Description, selector.DisabledAt, selector.DisabledBy,
-			selector.AutoCertify, selector.IsDefault, selector.AllowDisable, selector.RuleKey, selector.ID, extensionId); result.Error != nil {
+			selector.AutoCertify, selector.IsDefault, selector.AllowDisable, selector.RuleKey).Scan(&selector); result.Error != nil {
 			return checkAssetGroupTagSelectorMutationError(result)
 		} else if result.RowsAffected == 0 {
 			return ErrNotFound
 		} else if result := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE selector_id = ?", model.SelectorSeed{}.TableName()), selector.ID); result.Error != nil {
 			return CheckError(result)
-		} else if _, err := insertSelectorSeeds(tx, selector.ID, selector.Seeds); err != nil {
+		} else if seeds, err := insertSelectorSeeds(tx, selector.ID, input.Seeds); err != nil {
 			return err
-		} else if err := bhdb.CreateAssetGroupHistoryRecord(ctx, model.AssetGroupActorOpenGraphExtensionManagement, "", selector.Name, model.AssetGroupHistoryActionUpdateSelector, selector.AssetGroupTagId, null.String{}, null.String{}); err != nil {
-			return err
+		} else {
+			selector.Seeds = seeds
 		}
 
-		return nil
+		return bhdb.CreateAssetGroupHistoryRecord(ctx, model.AssetGroupActorOpenGraphExtensionManagement, "", selector.Name, model.AssetGroupHistoryActionUpdateSelector, selector.AssetGroupTagId, null.String{}, null.String{})
 	}); err != nil {
 		return model.AssetGroupTagSelector{}, err
 	}

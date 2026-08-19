@@ -194,7 +194,7 @@ func TestDatabase_OpenGraphAssetGroupTagSelectorHelpers(t *testing.T) {
 		{Type: model.SelectorTypeObjectId, Value: "ObjectID5678"},
 	}
 
-	updatedSelector, err := dbInst.UpdateOpenGraphAssetGroupTagSelector(testCtx, extension.ID, selector, input)
+	updatedSelector, err := dbInst.UpdateOpenGraphAssetGroupTagSelector(testCtx, input)
 	require.NoError(t, err)
 	require.Equal(t, "test opengraph selector updated", updatedSelector.Name)
 	require.True(t, updatedSelector.DisabledAt.Valid)
