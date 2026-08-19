@@ -55,7 +55,7 @@ func TestDatabase_CreateAssetGroupTagSelector(t *testing.T) {
 		}
 	)
 
-	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds)
+	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds, null.String{})
 	require.NoError(t, err)
 	require.Equal(t, 1, selector.AssetGroupTagId)
 	require.False(t, selector.CreatedAt.IsZero())
@@ -80,6 +80,159 @@ func TestDatabase_CreateAssetGroupTagSelector(t *testing.T) {
 	require.Equal(t, model.AssetGroupHistoryActionCreateSelector, history[0].Action)
 }
 
+func TestDatabase_CreateAssetGroupTagSelectorRuleKey(t *testing.T) {
+	t.Parallel()
+	var (
+		dbInst    = integration.SetupDB(t).(*database.BloodhoundDB)
+		testCtx   = context.Background()
+		testActor = model.User{Unique: model.Unique{ID: uuid.FromStringOrNil("01234567-9012-4567-9012-456789012345")}}
+		testSeeds = []model.SelectorSeed{
+			{Type: model.SelectorTypeObjectId, Value: "ObjectID1234"},
+		}
+	)
+
+	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, "test selector with rule key", "test description", false, true, model.SelectorAutoCertifyMethodDisabled, testSeeds, null.StringFrom("test.rule"))
+	require.NoError(t, err)
+	require.True(t, selector.RuleKey.Valid)
+	require.Equal(t, "test.rule", selector.RuleKey.String)
+
+	gotSelector, err := dbInst.GetAssetGroupTagSelectorBySelectorId(testCtx, selector.ID)
+	require.NoError(t, err)
+	require.True(t, gotSelector.RuleKey.Valid)
+	require.Equal(t, "test.rule", gotSelector.RuleKey.String)
+}
+
+func TestDatabase_CreateAssetGroupTagSelectorDuplicateRuleKey(t *testing.T) {
+	t.Parallel()
+	var (
+		dbInst    = integration.SetupDB(t).(*database.BloodhoundDB)
+		testCtx   = context.Background()
+		testActor = model.User{Unique: model.Unique{ID: uuid.FromStringOrNil("01234567-9012-4567-9012-456789012345")}}
+		testSeeds = []model.SelectorSeed{
+			{Type: model.SelectorTypeObjectId, Value: "ObjectID1234"},
+		}
+	)
+
+	label, err := dbInst.CreateAssetGroupTag(testCtx, model.AssetGroupTagTypeLabel, testActor, "test label", "test label description", null.Int32{}, null.Bool{}, null.String{})
+	require.NoError(t, err)
+
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, "test selector with rule key", "test description", false, true, model.SelectorAutoCertifyMethodDisabled, testSeeds, null.StringFrom("test.rule"))
+	require.NoError(t, err)
+
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label.ID, testActor, "test selector with duplicate rule key", "test description", false, true, model.SelectorAutoCertifyMethodDisabled, testSeeds, null.StringFrom("test.rule"))
+	require.ErrorIs(t, err, database.ErrDuplicateAGTagSelectorRuleKey)
+}
+
+func TestDatabase_UpdateAssetGroupTagSelectorPreservesExtensionManagedFields(t *testing.T) {
+	t.Parallel()
+	var (
+		dbInst    = integration.SetupDB(t).(*database.BloodhoundDB)
+		testCtx   = context.Background()
+		testActor = model.User{Unique: model.Unique{ID: uuid.FromStringOrNil("01234567-9012-4567-9012-456789012345")}}
+		testInput = model.AssetGroupTagSelector{
+			RuleKey:      null.StringFrom("test.rule"),
+			Name:         "test opengraph selector",
+			Description:  "test description",
+			AutoCertify:  model.SelectorAutoCertifyMethodDisabled,
+			AllowDisable: true,
+			Seeds: []model.SelectorSeed{
+				{Type: model.SelectorTypeObjectId, Value: "ObjectID1234"},
+			},
+		}
+	)
+
+	extension, err := dbInst.CreateGraphSchemaExtension(testCtx, "test_selector_extension", "Test Selector Extension", "v1.0.0", "test")
+	require.NoError(t, err)
+
+	selector, err := dbInst.CreateOpenGraphAssetGroupTagSelector(testCtx, extension.ID, testInput)
+	require.NoError(t, err)
+	require.Equal(t, extension.ID, selector.ExtensionId.Int32)
+
+	selector.ExtensionId = null.Int32From(extension.ID + 1)
+	selector.RuleKey = null.StringFrom("test.rule.updated")
+
+	_, err = dbInst.UpdateAssetGroupTagSelector(testCtx, testActor.ID.String(), "", selector)
+	require.NoError(t, err)
+
+	gotSelector, err := dbInst.GetAssetGroupTagSelectorBySelectorId(testCtx, selector.ID)
+	require.NoError(t, err)
+	require.Equal(t, extension.ID, gotSelector.ExtensionId.Int32)
+	require.Equal(t, "test.rule", gotSelector.RuleKey.String)
+}
+
+func TestDatabase_OpenGraphAssetGroupTagSelectorHelpers(t *testing.T) {
+	t.Parallel()
+	var (
+		dbInst  = integration.SetupDB(t).(*database.BloodhoundDB)
+		testCtx = context.Background()
+		input   = model.AssetGroupTagSelector{
+			RuleKey:      null.StringFrom("test.rule"),
+			Name:         "test opengraph selector",
+			Description:  "test description",
+			AutoCertify:  model.SelectorAutoCertifyMethodDisabled,
+			AllowDisable: true,
+			Seeds: []model.SelectorSeed{
+				{Type: model.SelectorTypeObjectId, Value: "ObjectID1234"},
+			},
+		}
+	)
+
+	extension, err := dbInst.CreateGraphSchemaExtension(testCtx, "test_selector_helper_extension", "Test Selector Helper Extension", "v1.0.0", "test")
+	require.NoError(t, err)
+
+	selector, err := dbInst.CreateOpenGraphAssetGroupTagSelector(testCtx, extension.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, 1, selector.AssetGroupTagId)
+	require.Equal(t, extension.ID, selector.ExtensionId.Int32)
+	require.Equal(t, "test.rule", selector.RuleKey.String)
+	require.Len(t, selector.Seeds, 1)
+
+	input.Name = "test opengraph selector updated"
+	input.Description = "test description updated"
+	input.DisabledAt = null.TimeFrom(time.Now())
+	input.Seeds = []model.SelectorSeed{
+		{Type: model.SelectorTypeObjectId, Value: "ObjectID5678"},
+	}
+
+	updatedSelector, err := dbInst.UpdateOpenGraphAssetGroupTagSelector(testCtx, input)
+	require.NoError(t, err)
+	require.Equal(t, "test opengraph selector updated", updatedSelector.Name)
+	require.True(t, updatedSelector.DisabledAt.Valid)
+	require.Len(t, updatedSelector.Seeds, 1)
+	require.Equal(t, "ObjectID5678", updatedSelector.Seeds[0].Value)
+	require.Equal(t, extension.ID, updatedSelector.ExtensionId.Int32)
+	require.Equal(t, 1, updatedSelector.AssetGroupTagId)
+
+	err = dbInst.DeleteOpenGraphAssetGroupTagSelector(testCtx, updatedSelector.RuleKey.String)
+	require.NoError(t, err)
+
+	_, err = dbInst.GetAssetGroupTagSelectorBySelectorId(testCtx, updatedSelector.ID)
+	require.ErrorIs(t, err, database.ErrNotFound)
+}
+
+func TestDatabase_CreateOpenGraphAssetGroupTagSelectorRejectsBlankRuleKey(t *testing.T) {
+	t.Parallel()
+	var (
+		dbInst  = integration.SetupDB(t).(*database.BloodhoundDB)
+		testCtx = context.Background()
+		input   = model.AssetGroupTagSelector{
+			Name:         "test opengraph selector",
+			Description:  "test description",
+			AutoCertify:  model.SelectorAutoCertifyMethodDisabled,
+			AllowDisable: true,
+			Seeds: []model.SelectorSeed{
+				{Type: model.SelectorTypeObjectId, Value: "ObjectID1234"},
+			},
+		}
+	)
+
+	extension, err := dbInst.CreateGraphSchemaExtension(testCtx, "test_selector_validation_extension", "Test Selector Validation Extension", "v1.0.0", "test")
+	require.NoError(t, err)
+
+	_, err = dbInst.CreateOpenGraphAssetGroupTagSelector(testCtx, extension.ID, input)
+	require.ErrorContains(t, err, "rule_key is required")
+}
+
 func TestDatabase_GetAssetGroupTagSelectorBySelectorId(t *testing.T) {
 	var (
 		dbInst          = integration.SetupDB(t)
@@ -96,7 +249,7 @@ func TestDatabase_GetAssetGroupTagSelectorBySelectorId(t *testing.T) {
 		}
 	)
 
-	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds)
+	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds, null.String{})
 	require.NoError(t, err)
 
 	// test the read by ID function
@@ -144,7 +297,7 @@ func TestDatabase_UpdateAssetGroupTagSelector(t *testing.T) {
 		}
 	)
 
-	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds)
+	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds, null.String{})
 	require.NoError(t, err)
 
 	selector.Name = updateName
@@ -832,17 +985,17 @@ func TestDatabase_GetAssetGroupTagSelectorCounts(t *testing.T) {
 	require.NoError(t, err)
 
 	// label1 selectors
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "1", "", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "1", "", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "2", "", false, true, model.SelectorAutoCertifyMethodAllMembers, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "2", "", false, true, model.SelectorAutoCertifyMethodAllMembers, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "3", "", false, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "3", "", false, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "4", "", true, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "4", "", true, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "5", "", true, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "5", "", true, false, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	selector6, err := dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "6", "", true, true, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{})
+	selector6, err := dbInst.CreateAssetGroupTagSelector(testCtx, label1.ID, model.User{}, "6", "", true, true, model.SelectorAutoCertifyMethodSeedsOnly, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 	selector6.DisabledAt = disabledTime
 	selector6.DisabledBy = null.StringFrom(user.ID.String())
@@ -850,13 +1003,13 @@ func TestDatabase_GetAssetGroupTagSelectorCounts(t *testing.T) {
 	require.NoError(t, err)
 
 	// label2 selectors
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "7", "", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "7", "", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "8", "", false, false, model.SelectorAutoCertifyMethodAllMembers, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "8", "", false, false, model.SelectorAutoCertifyMethodAllMembers, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "9", "", true, false, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "9", "", true, false, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "10", "", true, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, label2.ID, model.User{}, "10", "", true, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
 	t.Run("single asset group tag selector(s) count", func(t *testing.T) {
@@ -944,10 +1097,10 @@ func TestDatabase_GetAssetGroupTagSelectorsBySelectorIdFilteredAndPaginated(t *t
 	)
 
 	test_started_at := time.Now()
-	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds)
+	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds, null.String{})
 	require.NoError(t, err)
 	created_at := time.Now()
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test2Selector.Name, test2Selector.Description, isDefault, allowDisable, autoCertify, test2Selector.Seeds)
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test2Selector.Name, test2Selector.Description, isDefault, allowDisable, autoCertify, test2Selector.Seeds, null.String{})
 	require.NoError(t, err)
 
 	t.Run("successfully returns an array of selectors, no filters", func(t *testing.T) {
@@ -1067,7 +1220,7 @@ func TestDatabase_GetSelectorsByMemberId(t *testing.T) {
 			},
 		}
 	)
-	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds)
+	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds, null.String{})
 	require.NoError(t, err)
 	insertAssetGroupSelectorNodes(t, testCtx, dbInst, model.AssetGroupSelectorNode{
 		SelectorId:  testSelectorId,
@@ -1096,7 +1249,7 @@ func TestDatabase_DeleteAssetGroupTagSelector(t *testing.T) {
 		sortAscendingCreatedAt = model.Sort{{Column: "created_at", Direction: model.AscendingSortDirection}}
 	)
 
-	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds)
+	selector, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds, null.String{})
 	require.NoError(t, err)
 
 	history, _, err := dbInst.GetAssetGroupHistoryRecords(testCtx, model.SQLFilter{}, sortAscendingCreatedAt, 0, 0)
@@ -1173,9 +1326,9 @@ func TestDatabase_GetAssetGroupTagSelectors(t *testing.T) {
 		}
 	)
 
-	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds)
+	_, err := dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds, null.String{})
 	require.NoError(t, err)
-	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test2Selector.Name, test2Selector.Description, isDefault, allowDisable, autoCertify, test2Selector.Seeds)
+	_, err = dbInst.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, test2Selector.Name, test2Selector.Description, isDefault, allowDisable, autoCertify, test2Selector.Seeds, null.String{})
 	require.NoError(t, err)
 
 	t.Run("returns all selectors", func(t *testing.T) {
@@ -1217,7 +1370,7 @@ func TestDatabase_UpdateCertificationBySelectorNode(t *testing.T) {
 		updateInputNode2   = database.UpdateCertificationBySelectorNodeInput{AssetGroupTagId: testAssetGroupTagId1, SelectorId: testSelectorId1, CertifiedBy: certifiedBy, CertificationStatus: model.AssetGroupCertificationManual, NodeId: testNodeId2, NodeName: test1Selector.Name, Note: testNote}
 		sort               = make(model.Sort, 0)
 	)
-	_, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, testAssetGroupTagId1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds)
+	_, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, testAssetGroupTagId1, model.User{}, test1Selector.Name, test1Selector.Description, isDefault, allowDisable, autoCertify, test1Selector.Seeds, null.String{})
 	require.NoError(t, err)
 
 	// insert selector nodes
@@ -1956,7 +2109,8 @@ func createUpdateSelectorNodesTestSelector(t *testing.T, ctx context.Context, bl
 
 	selector, err := bloodhoundDatabase.CreateAssetGroupTagSelector(ctx, 1, testActor, name, "test description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{
 		{Type: model.SelectorTypeObjectId, Value: name + " object id"},
-	})
+	}, null.String{})
+
 	require.NoError(t, err)
 
 	return selector
@@ -2078,7 +2232,7 @@ func TestDatabase_GetAssetGroupSelectorNodeExpandedOrderedByIdAndPosition(t *tes
 	tierTag, err := suite.BHDatabase.CreateAssetGroupTag(testCtx, model.AssetGroupTagTypeTier, model.User{}, "tier 1", testDescription, null.Int32From(2), null.BoolFrom(false), null.String{})
 	require.NoError(t, err)
 
-	selector, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tierTag.ID, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds)
+	selector, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tierTag.ID, testActor, testName, testDescription, isDefault, allowDisable, autoCertify, testSeeds, null.String{})
 	require.NoError(t, err)
 
 	insertAssetGroupSelectorNodes(t, testCtx, suite.BHDatabase,
@@ -2156,22 +2310,22 @@ func TestDatabase_GetAggregatedSelectorNodesCertification(t *testing.T) {
 	require.NoError(t, err)
 
 	// Zone 0 is added by the migration and is ID 1
-	sel0, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel0, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
-	sel0_1, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 2", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel0_1, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 2", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
-	sel0_2, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 3", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel0_2, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 3", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
-	sel0_3, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 4", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel0_3, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, 1, model.User{}, "Test T0 selector number 4", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
-	sel1, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tier1.ID, model.User{}, "Test T1 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel1, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tier1.ID, model.User{}, "Test T1 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
-	sel2, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tier2.ID, model.User{}, "Test T2 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{})
+	sel2, err := suite.BHDatabase.CreateAssetGroupTagSelector(testCtx, tier2.ID, model.User{}, "Test T2 selector", "description", false, true, model.SelectorAutoCertifyMethodDisabled, []model.SelectorSeed{}, null.String{})
 	require.NoError(t, err)
 
 	t.Run("Multiple nodes - verify highest tier wins", func(t *testing.T) {

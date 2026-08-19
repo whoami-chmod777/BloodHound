@@ -46,6 +46,15 @@ properties:
     type: boolean
   allow_disable:
     type: boolean
+  rule_key:
+    allOf:
+      - $ref: './null.string.response.yaml'
+    readOnly: true
+  extension_id:
+    type: integer
+    format: int32
+    nullable: true
+    readOnly: true
   seeds:
     type: array
     items:
