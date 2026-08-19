@@ -255,8 +255,7 @@ func (s AssetGroupTagSelector) AuditData() AuditData {
 		"description":        s.Description,
 		"auto_certify":       s.AutoCertify,
 		"is_default":         s.IsDefault,
-		"rule_key":           s.RuleKey.ValueOrZero(),
-		"extension_id":       s.ExtensionId.ValueOrZero(),
+		"rule_key":           s.RuleKey.String,
 	}
 }
 
